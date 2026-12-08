@@ -32,5 +32,8 @@ dependencies = []
 Homepage = "https://github.com/neguseatama/sieve-core"
 Repository = "https://github.com/neguseatama/sieve-core.git"
 
+[project.scripts]
+sieve-core = "sieve_core:main"
+
 [tool.setuptools]
 py-modules = ["sieve_core"]

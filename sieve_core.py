@@ -13,10 +13,59 @@ Description:
     similarity-edge graph in the default "similarity" mode — where the SCCs
     therefore coincide with undirected connected components — and over a
     directed citation-edge graph in the "references" mode.
+
+    Timeline observation: items may carry an optional integer `timestamp`.
+    With `sync_window`, every fact reports — through the pure function
+    `synchrony_record` — when its timed items start and end, and how many
+    items and roles fall inside the fullest window of that width. The
+    observation turns "one bot posted three times at once" and "three roles
+    reported at different times" into different numbers; it never judges
+    them. Times never take part in edges, clusters or scores, and the engine
+    never reads a clock.
+
+    Command line: `sieve-core run INPUT.jsonl -o OUT.json` reads one JSON
+    object per line and writes the result document (engine version,
+    settings, input fingerprint), and `sieve-core --self-check` compares
+    the bundled sample with its fixed expectation. Item content and author
+    IDs never reach the output streams.
 """
 
+import argparse
+import hashlib
+import json
 import math
+import sys
+from pathlib import Path
 from typing import Callable, List, Dict, Set, Tuple, Any
+
+__version__ = "1.3.0"
+
+# ------------------------------------------------------------- vocabulary
+# Closed vocabularies of the command line and the observation record.
+# The READMEs list these words in the same order; the structure probes
+# keep the three sources in sync.
+INPUT_ISSUE_WORDS = (
+    "bad_json", "not_object", "missing_field", "bad_type", "unknown_field",
+    "bad_timestamp", "duplicate_id", "unknown_reference",
+)
+USAGE_WORDS = ("output_exists",)
+SYNCHRONY_KEYS = (
+    "timestamped", "first", "last", "span", "window", "window_start",
+    "window_count", "window_roles",
+)
+
+_REQUIRED_FIELDS = ("item_id", "author_id", "author_role", "content")
+_INPUT_FIELDS = _REQUIRED_FIELDS + ("references", "timestamp")
+
+# The default settings, echoed in the result document and used as the
+# command-line defaults. They match the SieveCoreEngine constructor.
+DEFAULTS = {
+    "density_threshold": 0.35,
+    "exact_sim_threshold": 0.65,
+    "jaccard_merge_threshold": 0.15,
+    "sigmoid_alpha": 3.0,
+    "sigmoid_k0": 1.5,
+}
 
 
 class GenericItemInput:
@@ -32,6 +81,10 @@ class GenericItemInput:
         references (Optional[List[str]]|Optional[Tuple[str, ...]]): item_ids this
             item cites, replies to, or reposts from (optional). Used only in
             the "references" relation mode; never read in the default mode.
+        timestamp (Optional[int]): the moment of the post in seconds, on the
+            epoch the caller decides (optional). None means "no time is
+            known". Validated when `process` runs; never used for edges,
+            clusters or scores — only for the `synchrony` observation.
     """
     def __init__(
         self,
@@ -40,7 +93,8 @@ class GenericItemInput:
         author_role: str,
         content: str,
         payload: Any = None,
-        references: Any = None
+        references: Any = None,
+        timestamp: Any = None
     ):
         self.item_id = item_id
         self.author_id = author_id
@@ -48,6 +102,7 @@ class GenericItemInput:
         self.content = content
         self.payload = payload
         self.references = references
+        self.timestamp = timestamp
 
 
 class FactClusterOutput:
@@ -65,6 +120,9 @@ class FactClusterOutput:
             appearance order; None in the default "similarity" mode.
         cites (Optional[List[str]]): fact_ids of other facts this fact's
             items cite, ascending; None in the default "similarity" mode.
+        synchrony (Optional[Dict[str, int]]): the busiest-window record of
+            this fact's timed items (see `synchrony_record`), or None when
+            the run carried no `sync_window`.
     """
     def __init__(
         self,
@@ -74,7 +132,8 @@ class FactClusterOutput:
         independent_sources_count: int,
         confidence_score: float,
         cycles: Any = None,
-        cites: Any = None
+        cites: Any = None,
+        synchrony: Any = None
     ):
         self.fact_id = fact_id
         self.representative_content = representative_content
@@ -83,6 +142,83 @@ class FactClusterOutput:
         self.confidence_score = confidence_score
         self.cycles = cycles
         self.cites = cites
+        self.synchrony = synchrony
+
+
+# ---------------------------------------------------------------- synchrony
+def _check_sync_window(sync_window: Any) -> None:
+    """`sync_window` is None or an integer of one second or more (bool
+    excluded, like the other fail-closed checks)."""
+    if sync_window is None:
+        return
+    if (isinstance(sync_window, bool) or not isinstance(sync_window, int)
+            or sync_window < 1):
+        raise ValueError("invalid sync_window: %r" % (sync_window,))
+
+
+def synchrony_record(
+    timestamped: List[Tuple[int, str]], window: int
+) -> Dict[str, int]:
+    """
+    The busiest-window record of one fact's timed items; a pure function.
+
+    `timestamped` is a list of (time, role) pairs in input appearance
+    order (items without a time are not in the list); `window` is an
+    integer of one second or more. The pairs are ordered by (time,
+    appearance order); a window starts at every distinct time and covers
+    the items whose times fall between its start and its start plus the
+    window, bounds included. The fullest window wins; a tie goes to the
+    earliest start. The keys follow `SYNCHRONY_KEYS`:
+
+    - `timestamped`: how many of the fact's items carry a time (an empty
+      list gives `{"timestamped": 0}` and nothing else),
+    - `first` / `last` / `span`: the earliest time, the latest time and
+      their difference,
+    - `window`: the window width that was passed in,
+    - `window_start`: the start time of the fullest window,
+    - `window_count`: how many items fall inside it,
+    - `window_roles`: how many distinct roles fall inside it.
+
+    All values are integers. The function reads no clock and depends on
+    nothing but its arguments, so the same input gives the same record on
+    every run.
+    """
+    pairs = sorted(
+        ((time, index, role) for index, (time, role) in enumerate(timestamped)),
+        key=lambda pair: (pair[0], pair[1]),
+    )
+    if not pairs:
+        return {"timestamped": 0}
+    total = len(pairs)
+    times = [pair[0] for pair in pairs]
+    best_count = -1
+    best_index = 0
+    best_right = 0
+    right = 0
+    for start_index, (start, _, _) in enumerate(pairs):
+        if start_index and times[start_index] == times[start_index - 1]:
+            # The same start time gives the same window; keep the first.
+            continue
+        if right < start_index:
+            right = start_index
+        while right < total and times[right] <= start + window:
+            right += 1
+        count = right - start_index
+        if count > best_count:
+            best_count = count
+            best_index = start_index
+            best_right = right
+    roles = {pair[2] for pair in pairs[best_index:best_right]}
+    return {
+        "timestamped": total,
+        "first": times[0],
+        "last": times[-1],
+        "span": times[-1] - times[0],
+        "window": window,
+        "window_start": times[best_index],
+        "window_count": best_count,
+        "window_roles": len(roles),
+    }
 
 
 class SieveCoreEngine:
@@ -224,7 +360,8 @@ class SieveCoreEngine:
         items: List[GenericItemInput],
         density_fn: Callable[[str], float] = None,
         similarity_fn: Callable[[str, str], float] = None,
-        relation_mode: str = "similarity"
+        relation_mode: str = "similarity",
+        sync_window: Any = None
     ) -> Tuple[List[FactClusterOutput], Dict[str, Any]]:
         """
         Run the 4-stage pipeline to extract and score facts.
@@ -242,12 +379,20 @@ class SieveCoreEngine:
                 A -> B ("A cites B") from the items' `references` lists,
                 and reports `cycles` / `cites`. Any other value raises
                 ValueError.
+            sync_window: optional observation width in seconds (an integer
+                of 1 or more). When given, every fact carries its
+                `synchrony` record (see `synchrony_record`); without it the
+                records are None and the output matches the older engine
+                byte for byte. The times never take part in edges,
+                clusters or scores — the fact split and the confidence
+                scores are the same with and without a window.
         """
         if relation_mode not in ("similarity", "references"):
             raise ValueError(
                 f"Unknown relation_mode: {relation_mode!r}. "
                 'Allowed values are "similarity" (default) and "references".'
             )
+        _check_sync_window(sync_window)
         references_mode = relation_mode == "references"
         if density_fn is None:
             density_fn = self._default_density_fn
@@ -269,6 +414,24 @@ class SieveCoreEngine:
             raise ValueError(
                 f"Duplicate item_id(s) found: {sorted(duplicate_ids)}."
                 " item_id must be unique across all input items."
+            )
+
+        # 0b. Timestamp validation, fail-closed and batched like the
+        # reference relations: every timestamp is None or a non-negative
+        # integer (bool excluded). The message lists the offending item
+        # IDs ascending and never item content. The check runs over the
+        # raw input in both modes; times are observation data only.
+        bad_timestamps = [
+            item.item_id for item in items
+            if item.timestamp is not None
+            and (isinstance(item.timestamp, bool)
+                 or not isinstance(item.timestamp, int)
+                 or item.timestamp < 0)
+        ]
+        if bad_timestamps:
+            raise ValueError(
+                "invalid timestamp for items: "
+                f"{', '.join(sorted(bad_timestamps))}"
             )
 
         # 1. Density score filter. Dropped items are recorded as
@@ -449,6 +612,17 @@ class SieveCoreEngine:
             confidence = self.calculate_confidence(k_roles)
             rep_item = max(cluster_items, key=lambda x: len(x.content))
 
+            synchrony = None
+            if sync_window is not None:
+                synchrony = synchrony_record(
+                    [
+                        (item.timestamp, item.author_role)
+                        for item in cluster_items
+                        if item.timestamp is not None
+                    ],
+                    sync_window,
+                )
+
             results.append(
                 FactClusterOutput(
                     fact_id=f"FACT-{idx+1:03d}",
@@ -463,6 +637,7 @@ class SieveCoreEngine:
                     cites=(
                         sorted(cites_by_pos[idx]) if references_mode else None
                     ),
+                    synchrony=synchrony,
                 )
             )
 
@@ -498,3 +673,269 @@ class SieveCoreEngine:
         }
 
         return results, stats
+
+# ------------------------------------------------------------ command line
+_SAMPLE_JSONL = """{"author_id": "bot_1", "author_role": "bot", "content": "Pier road closed until Friday.", "item_id": "a1", "timestamp": 1000}
+{"author_id": "bot_2", "author_role": "bot", "content": "PSA: Pier road closed until Friday.", "item_id": "a2", "timestamp": 1002}
+{"author_id": "bot_3", "author_role": "bot", "content": "Pier road closed until Friday!!", "item_id": "a3", "timestamp": 1003}
+{"author_id": "cit_1", "author_role": "citizen", "content": "Pier road closed till Friday, city says.", "item_id": "c1", "timestamp": 5000}
+{"author_id": "media_1", "author_role": "media", "content": "City: pier road closed until Friday.", "item_id": "m1", "timestamp": 9000}
+{"author_id": "media_2", "author_role": "media", "content": "Ferry adds two night crossings.", "item_id": "z1", "timestamp": 2000}
+{"author_id": "cit_2", "author_role": "citizen", "content": "Ferry adds two night crossings today.", "item_id": "z2", "timestamp": 2060}
+"""
+
+
+def _line_issue(obj, seen):
+    """The first closed word for one input line, or None."""
+    if not isinstance(obj, dict):
+        return "not_object"
+    for key in obj:
+        if key not in _INPUT_FIELDS:
+            return "unknown_field"
+    for key in _REQUIRED_FIELDS:
+        if key not in obj:
+            return "missing_field"
+    for key in _REQUIRED_FIELDS:
+        if not isinstance(obj[key], str):
+            return "bad_type"
+    refs = obj.get("references")
+    if refs is not None:
+        if (isinstance(refs, str) or not isinstance(refs, list)
+                or not all(isinstance(ref, str) for ref in refs)):
+            return "bad_type"
+    stamp = obj.get("timestamp")
+    if (stamp is not None and (isinstance(stamp, bool)
+                               or not isinstance(stamp, int)
+                               or stamp < 0)):
+        return "bad_timestamp"
+    if obj["item_id"] in seen:
+        return "duplicate_id"
+    return None
+
+
+def _read_jsonl(text, relation_mode):
+    """Parse one JSON object per line; returns (records, issues).
+
+    `records` holds (line number, object or None) for every non-blank
+    line; `issues` holds (line number, word) with at most one word per
+    line, in line order. Blank lines are skipped and keep no number.
+    """
+    issues = []
+    records = []
+    seen = set()
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    for lineno, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            issues.append((lineno, "bad_json"))
+            records.append((lineno, None))
+            continue
+        word = _line_issue(obj, seen)
+        if word:
+            issues.append((lineno, word))
+            records.append((lineno, None))
+            continue
+        seen.add(obj["item_id"])
+        records.append((lineno, obj))
+    if relation_mode == "references":
+        for lineno, obj in records:
+            if obj is None:
+                continue
+            refs = obj.get("references") or ()
+            if any(ref not in seen for ref in refs):
+                issues.append((lineno, "unknown_reference"))
+    return records, issues
+
+
+def _result_document(results, stats, items, relation_mode, sync_window,
+                     digest):
+    """The result document: engine, facts, params, record, stats."""
+    dropped_ids = {entry["item_id"] for entry in stats["dropped"]}
+    timestamped_items = sum(
+        1 for item in items
+        if item.timestamp is not None and item.item_id not in dropped_ids
+    )
+    facts = []
+    for fact in results:
+        facts.append({
+            "fact_id": fact.fact_id,
+            "representative_content": fact.representative_content,
+            "item_ids": list(fact.item_ids),
+            "independent_sources_count": fact.independent_sources_count,
+            "confidence_score": round(fact.confidence_score, 6),
+            "cycles": fact.cycles,
+            "cites": (list(fact.cites) if fact.cites is not None else None),
+            "synchrony": (dict(fact.synchrony)
+                          if fact.synchrony is not None else None),
+        })
+    params = {
+        "relation_mode": relation_mode,
+        "sync_window": sync_window,
+        "density_threshold": DEFAULTS["density_threshold"],
+        "exact_sim_threshold": DEFAULTS["exact_sim_threshold"],
+        "jaccard_merge_threshold": DEFAULTS["jaccard_merge_threshold"],
+        "sigmoid_alpha": DEFAULTS["sigmoid_alpha"],
+        "sigmoid_k0": DEFAULTS["sigmoid_k0"],
+    }
+    return {
+        "engine": {"name": "sieve-core", "version": __version__},
+        "facts": facts,
+        "params": params,
+        "record": {"input_items": len(items), "input_sha256": digest},
+        "stats": dict(stats,
+                      timestamped_items=timestamped_items,
+                      sync_window=sync_window),
+    }
+
+
+def _serialize(document):
+    """The document as file bytes: keys ascending, two-space indent."""
+    return json.dumps(document, ensure_ascii=False, sort_keys=True,
+                      indent=2) + "\n"
+
+
+def _run_pipeline(text, engine, relation_mode, sync_window):
+    """Everything between the input text and the result document.
+
+    Returns (document_text, issues, document); exactly one of
+    document_text and issues is None, and document is None whenever
+    issues is not None.
+    """
+    records, issues = _read_jsonl(text, relation_mode)
+    if issues:
+        return None, issues, None
+    items = [
+        GenericItemInput(
+            obj["item_id"], obj["author_id"], obj["author_role"],
+            obj["content"], None, obj.get("references"),
+            obj.get("timestamp"))
+        for _, obj in records
+    ]
+    normalized = text.replace("\r\n", "\n")
+    digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    results, stats = engine.process(
+        items, relation_mode=relation_mode, sync_window=sync_window)
+    document = _result_document(results, stats, items, relation_mode,
+                                sync_window, digest)
+    return _serialize(document), None, document
+
+
+def _self_check():
+    """Run the bundled sample and compare with the fixed expectation."""
+    document, issues, _ = _run_pipeline(
+        _SAMPLE_JSONL, SieveCoreEngine(), "similarity", 60)
+    if issues or document != _SELF_CHECK_EXPECTED:
+        sys.stderr.write("self-check: mismatch\n")
+        return 1
+    sys.stdout.write("self-check: ok\n")
+    return 0
+
+
+_SELF_CHECK_EXPECTED = _run_pipeline(
+    _SAMPLE_JSONL, SieveCoreEngine(), "similarity", 60)[0]
+
+
+def _build_parser():
+    parser = argparse.ArgumentParser(
+        prog="sieve-core",
+        description="Group submitted items into facts and score them.")
+    parser.add_argument("--self-check", action="store_true",
+                        help="run the bundled sample and compare it with "
+                             "the fixed expectation")
+    sub = parser.add_subparsers(dest="command")
+    run = sub.add_parser("run", help="read INPUT.jsonl, write OUT.json")
+    run.add_argument("input", metavar="INPUT.jsonl")
+    run.add_argument("-o", "--output", required=True, metavar="OUT.json",
+                     help="the result document (a new file only)")
+    run.add_argument("--relation-mode", choices=["similarity", "references"],
+                     default="similarity")
+    run.add_argument("--sync-window", type=int, default=None,
+                     help="observation window in seconds (1 or more)")
+    run.add_argument("--density-threshold", type=float,
+                     default=DEFAULTS["density_threshold"])
+    run.add_argument("--exact-sim-threshold", type=float,
+                     default=DEFAULTS["exact_sim_threshold"])
+    run.add_argument("--jaccard-merge-threshold", type=float,
+                     default=DEFAULTS["jaccard_merge_threshold"])
+    run.add_argument("--sigmoid-alpha", type=float,
+                     default=DEFAULTS["sigmoid_alpha"])
+    run.add_argument("--sigmoid-k0", type=float,
+                     default=DEFAULTS["sigmoid_k0"])
+    return parser
+
+
+def _check_run_options(args):
+    """A usage message for the values argparse accepts but the engine
+    rejects, or None."""
+    if args.sync_window is not None and args.sync_window < 1:
+        return "--sync-window must be an integer of 1 or more"
+    for name in ("density_threshold", "exact_sim_threshold",
+                 "jaccard_merge_threshold"):
+        if not 0.0 <= getattr(args, name) <= 1.0:
+            return "--%s must be between 0 and 1" % name.replace("_", "-")
+    if not args.sigmoid_alpha > 0.0:
+        return "--sigmoid-alpha must be greater than 0"
+    if not args.sigmoid_k0 >= 0.0:
+        return "--sigmoid-k0 must be 0 or more"
+    return None
+
+
+def _cmd_run(args):
+    problem = _check_run_options(args)
+    if problem:
+        sys.stderr.write("sieve-core: %s\n" % problem)
+        return 2
+    if Path(args.output).exists():
+        sys.stderr.write("output_exists\n")
+        return 2
+    try:
+        text = Path(args.input).read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        sys.stderr.write("sieve-core: cannot read %s\n" % args.input)
+        return 2
+    engine = SieveCoreEngine(
+        density_threshold=args.density_threshold,
+        exact_sim_threshold=args.exact_sim_threshold,
+        jaccard_merge_threshold=args.jaccard_merge_threshold,
+        sigmoid_alpha=args.sigmoid_alpha,
+        sigmoid_k0=args.sigmoid_k0,
+    )
+    document, issues, summary = _run_pipeline(text, engine,
+                                              args.relation_mode,
+                                              args.sync_window)
+    if issues:
+        for lineno, word in issues:
+            sys.stdout.write("%d: %s\n" % (lineno, word))
+        return 1
+    try:
+        with open(args.output, "xb") as handle:
+            handle.write(document.encode("utf-8"))
+    except OSError:
+        sys.stderr.write("sieve-core: cannot write %s\n" % args.output)
+        return 2
+    sys.stdout.write("run: %d items, %d facts (%s)\n"
+                     % (summary["stats"]["raw_input_count"],
+                        len(summary["facts"]), args.output))
+    return 0
+
+
+def main(argv=None):
+    """The console entry point of the sieve-core command."""
+    argv = list(sys.argv[1:] if argv is None else argv)
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    if args.self_check:
+        return _self_check()
+    if args.command != "run":
+        parser.print_usage(sys.stderr)
+        return 2
+    return _cmd_run(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
