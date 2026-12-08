@@ -7,6 +7,11 @@ virtual environment with no network and no other packages, and checks
 that the installed `sieve-core` command runs the self-check and produces
 the same result document as the in-tree command for the bundled sample.
 
+The wheel is built in an isolated build environment, so pip honors the
+build-system `requires = setuptools>=77.0` floor on its own; building
+with the environment setuptools instead would fail on the SPDX license
+string of pyproject when the environment carries an older setuptools.
+
 The probe runs only when the environment variable `CORE_DIST_TESTS` is
 `1`; the regular discovery run skips it, and the CI distribution job
 sets the variable. Standard Library Only (Zero-Dependencies).
@@ -50,7 +55,7 @@ class TestCo3T09InstalledDistribution(unittest.TestCase):
 
             build = subprocess.run(
                 [sys.executable, "-m", "pip", "wheel", "--no-deps",
-                 "--no-build-isolation", "-w", str(dist), str(REPO_ROOT)],
+                 "-w", str(dist), str(REPO_ROOT)],
                 capture_output=True, text=True, encoding="utf-8", env=env,
                 timeout=600)
             self.assertEqual(build.returncode, 0, build.stderr[-2000:])
