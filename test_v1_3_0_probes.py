@@ -140,7 +140,8 @@ def _write_sample(directory, name="SAMPLE.jsonl", times=None, line_map=None):
         for lineno, text in line_map.items():
             rows[lineno - 1] = text
     path = Path(directory) / name
-    path.write_text("\n".join(rows) + "\n", encoding="utf-8", newline="\n")
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write("\n".join(rows) + "\n")
     return path
 
 
@@ -497,8 +498,8 @@ class TestCo3T06CommandLineRun(unittest.TestCase):
             src_lf = _write_sample(td, "SAMPLE-LF.jsonl")
             text = src_lf.read_text(encoding="utf-8")
             src_crlf = Path(td) / "SAMPLE-CRLF.jsonl"
-            src_crlf.write_text(text.replace("\n", "\r\n"),
-                                encoding="utf-8", newline="")
+            with open(src_crlf, "w", encoding="utf-8", newline="") as handle:
+                handle.write(text.replace("\n", "\r\n"))
             out_lf = Path(td) / "OUT-LF.json"
             out_crlf = Path(td) / "OUT-CRLF.json"
             _run_cli("run", src_lf, "-o", out_lf, "--sync-window", 60)
