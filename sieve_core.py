@@ -1,5 +1,5 @@
 """
-Sieve-Core (v1.0.0-MVP)
+Sieve-Core (v1.3.0-MVP)
 Deterministic Fact-Checking & Extraction Engine
 
 Author: Kai IWASAKI

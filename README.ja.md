@@ -1,4 +1,4 @@
-# Sieve-Core (v1.2.0-MVP)
+# Sieve-Core (v1.3.0-MVP)
 
 **[English](./README.md) | 日本語**
 
@@ -55,6 +55,8 @@ LLMを直接使って「これは真実か」を判定させる実装は多く�
 **Sieve-Core** は、大量のデータから確定的な数理モデルによって、コピペ・Bot拡散を縮約し、複数の独立した情報源から裏付けられた項目を浮き彫りにする、オープンソースの**決定論的な類似性・確信度検証エンジン**です。ファクトチェックはその代表的な応用例の1つと位置づけています。
 
 ブラックボックスなAI判定に頼らず、**「人間が追跡・説明でき、誰が実行しても同じ結果が得られるアルゴリズム」**によって、スピンコントロールやBot拡散の影響を検知・低減する手がかりを提供します。（内容の真偽そのものを判定するツールではなく、あくまで「独立した複数ソースからの裏付けの有無」を機械的に可視化するものです。）
+
+1.3.0 からは Python を書かずにシェルから全段を実行でき（`sieve-core run INPUT.jsonl -o OUT.json`）、時間軸の観測は事実ごとの報告が時間にどう集まるかを数で示します。
 
 ---
 
@@ -177,6 +179,62 @@ for fact in results:
 ```
 
 post と reply は互いに引用し合うため 1 つの事実へ縮約され、その `cycles` に引用の循環が載ります。news はその事実を引用するため、news の事実は `cites=["FACT-001"]` を持ちます（`stats` は `scc_count=2`、`cycle_count=1` を報告）。`relation_mode` を指定しなければ、同じ入力は v1.1.1 と完全に同じ出力（`cycles`／`cites` は `None`）になります。
+
+---
+
+## 🕰️ 時間軸の観測: 報告が時間にどう集まるか (Timeline Observation)
+
+投稿には時刻が伴います。Bot は同じ文面を数秒で連投でき、独立した報告は数時間後・別の種類のアカウントから届くこともあります。Sieve-Core はこの違いを、善し悪しを判断せず、数の違いとして観測できます。各項目に任意の `timestamp`（None は時刻不明、または呼び出し側が定めた紀元での 0 以上の整数秒）を持たせ、`process()` に `sync_window`（1 以上の整数秒）を渡すと、各事実は `synchrony` レコードを持ちます:
+
+| キー | 意味 |
+| :--- | :--- |
+| `timestamped` | 事実の項目のうち時刻を持つものの数 |
+| `first` / `last` / `span` | 最早時刻、最晩時刻、その差 |
+| `window` | 渡した窓の幅 |
+| `window_start` | その幅で最も混雑する窓の始点（境界含む。同数なら最も早い始点） |
+| `window_count` | その窓に入る項目の数 |
+| `window_roles` | その窓に入る独立した役割の種類数 |
+
+時刻を持たない項目だけの事実は、素のレコード `{"timestamped": 0}` を受け取ります。`sync_window` を渡さなければ全レコードは None のまま、実行は旧エンジンとバイト単位で一致します。レコードは純関数 `synchrony_record(timestamped, window)` が計算します。エンジンは時計を読まず、時刻はエッジ・クラスタ・スコアには一切使われません — 事実の分かれ方と確信度は、窓があってもなくても同一です。
+
+```python
+from sieve_core import GenericItemInput, SieveCoreEngine
+
+items = [
+    GenericItemInput("a1", "bot_1", "bot", "Pier road closed until Friday.", timestamp=1000),
+    GenericItemInput("a2", "bot_2", "bot", "PSA: Pier road closed until Friday.", timestamp=1002),
+    GenericItemInput("a3", "bot_3", "bot", "Pier road closed until Friday!!", timestamp=1003),
+    GenericItemInput("c1", "cit_1", "citizen", "Pier road closed till Friday, city says.", timestamp=5000),
+    GenericItemInput("m1", "media_1", "media", "City: pier road closed until Friday.", timestamp=9000),
+    GenericItemInput("z1", "media_2", "media", "Ferry adds two night crossings.", timestamp=2000),
+    GenericItemInput("z2", "cit_2", "citizen", "Ferry adds two night crossings today.", timestamp=2060),
+]
+
+engine = SieveCoreEngine()
+results, stats = engine.process(items, sync_window=60)
+
+for fact in results:
+    print(fact.fact_id, fact.item_ids, fact.synchrony)
+# FACT-001 ['a1', 'a2', 'a3', 'c1', 'm1'] {'timestamped': 5, 'first': 1000, 'last': 9000, 'span': 8000, 'window': 60, 'window_start': 1000, 'window_count': 3, 'window_roles': 1}
+# FACT-002 ['z1', 'z2'] {'timestamped': 2, 'first': 2000, 'last': 2060, 'span': 60, 'window': 60, 'window_start': 2000, 'window_count': 2, 'window_roles': 2}
+```
+
+埠頭道路の事実は 1 分の窓に 3 件が集まる（役割 1 種）、フェリーの事実は 60 秒を置いて 2 件が届く（役割 2 種）— 投稿パターンの違いが、数字そのものが語ります。
+
+---
+
+## 💻 コマンドライン: Python を書かずに実行する (Command Line)
+
+パッケージは `sieve-core` コマンドを入れます（エントリポイント `sieve_core:main`）:
+
+```bash
+sieve-core run INPUT.jsonl -o OUT.json --sync-window 60
+sieve-core --self-check
+```
+
+`run` は 1 行 1 項目の JSON オブジェクト（UTF-8。必須は `item_id`・`author_id`・`author_role`・`content`、任意は `references`・`timestamp`）を読み、結果文書を書きます: エンジン名と版、事実、設定（`params`）、入力の記録（`input_items` と `input_sha256` — 入力バイトの `\r\n` を `\n` に正規化した後の SHA-256）、そして `stats` に `timestamped_items` と `sync_window` を追加。同じ入力はいつでも同じ文書をバイト単位で再現します。
+
+出力ファイルは新規のみです: パスが既に存在するときは `output_exists` の 1 語とともに終了コード 2 で終わり、既存のファイルは変わりません。壊れた行は `行番号: 語` の形で閉じた語を 1 行に 1 語ずつ出し、ファイルを書かずに終了コード 1 で終わります: `bad_json`、`not_object`、`missing_field`、`bad_type`、`unknown_field`、`bad_timestamp`、`duplicate_id`、そして "references" モードでは `unknown_reference`。終了コード: 0 = 文書を書いた、1 = 入力の指摘、2 = 使い方（未知のオプション、範囲外の値、`output_exists`、入力が読めない）。標準出力は件数行と指摘の語のみで、項目の本文と著者 ID はどの出力ストリームにも現れません。`--self-check` は同梱の 7 項目のサンプルを実行し、結果文書を固定の期待と比較します。
 
 ---
 

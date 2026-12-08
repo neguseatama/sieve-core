@@ -1,4 +1,4 @@
-# Sieve-Core (v1.2.0-MVP)
+# Sieve-Core (v1.3.0-MVP)
 
 **English | [日本語](./README.ja.md)**
 
@@ -38,6 +38,8 @@ So this project deliberately keeps LLMs and other probabilistic methods out of t
 **Sieve-Core** is an open-source **deterministic similarity / confidence verification engine** that uses deterministic mathematical models to collapse copy-paste and bot amplification within a large data set, and surface items that are corroborated by multiple independent sources. Fact-checking is one representative application, not the only one.
 
 Instead of relying on black-box AI judgments, it provides a way to detect and reduce the influence of spin control and bot amplification using **"an algorithm a human can trace and explain, that produces the same result no matter who runs it."** (This is not a tool that judges the truth of content itself — it mechanically visualizes whether or not something is corroborated by multiple independent sources.)
+
+With 1.3.0 the whole pipeline also runs from the shell without writing Python (`sieve-core run INPUT.jsonl -o OUT.json`), and the timeline observation reports, as plain numbers, how each fact's reports crowd together in time.
 
 ---
 
@@ -159,6 +161,62 @@ for fact in results:
 ```
 
 The post and the reply cite each other, so they collapse into one fact whose `cycles` lists the citation cycle; the news item cites that fact, so the news fact carries `cites=["FACT-001"]` (`stats` reports `scc_count=2`, `cycle_count=1`). With no `relation_mode` given, the same input produces exactly the v1.1.1 output (`cycles` / `cites` are `None`).
+
+---
+
+## 🕰️ Timeline Observation: how reports crowd together in time
+
+Posts arrive with moments: a bot can fire the same text three times in a row, and an independent report can come hours later from another kind of account. Sieve-Core can observe that difference as plain numbers, without judging any of it. Give each item an optional `timestamp` — None (no time is known) or a non-negative integer of seconds on the epoch you decide — and pass `sync_window` (an integer of one second or more) to `process()`. Every fact then carries a `synchrony` record:
+
+| Key | Meaning |
+| :--- | :--- |
+| `timestamped` | how many of the fact's items carry a time |
+| `first` / `last` / `span` | the earliest time, the latest time and their difference |
+| `window` | the window width that was passed in |
+| `window_start` | the start of the fullest window of that width (bounds included; a tie goes to the earliest start) |
+| `window_count` | how many items fall inside that window |
+| `window_roles` | how many distinct roles fall inside it |
+
+A fact whose items have no times gets the bare record `{"timestamped": 0}`. Without a `sync_window` every record stays None and the run matches the older engine byte for byte. The record is computed by the pure function `synchrony_record(timestamped, window)`; the engine never reads a clock, and the times never take part in edges, clusters or scores — the fact split and the confidence scores are identical with and without them.
+
+```python
+from sieve_core import GenericItemInput, SieveCoreEngine
+
+items = [
+    GenericItemInput("a1", "bot_1", "bot", "Pier road closed until Friday.", timestamp=1000),
+    GenericItemInput("a2", "bot_2", "bot", "PSA: Pier road closed until Friday.", timestamp=1002),
+    GenericItemInput("a3", "bot_3", "bot", "Pier road closed until Friday!!", timestamp=1003),
+    GenericItemInput("c1", "cit_1", "citizen", "Pier road closed till Friday, city says.", timestamp=5000),
+    GenericItemInput("m1", "media_1", "media", "City: pier road closed until Friday.", timestamp=9000),
+    GenericItemInput("z1", "media_2", "media", "Ferry adds two night crossings.", timestamp=2000),
+    GenericItemInput("z2", "cit_2", "citizen", "Ferry adds two night crossings today.", timestamp=2060),
+]
+
+engine = SieveCoreEngine()
+results, stats = engine.process(items, sync_window=60)
+
+for fact in results:
+    print(fact.fact_id, fact.item_ids, fact.synchrony)
+# FACT-001 ['a1', 'a2', 'a3', 'c1', 'm1'] {'timestamped': 5, 'first': 1000, 'last': 9000, 'span': 8000, 'window': 60, 'window_start': 1000, 'window_count': 3, 'window_roles': 1}
+# FACT-002 ['z1', 'z2'] {'timestamped': 2, 'first': 2000, 'last': 2060, 'span': 60, 'window': 60, 'window_start': 2000, 'window_count': 2, 'window_roles': 2}
+```
+
+The pier-road fact reports three items crowding inside one minute (one role), while the ferry fact reports two items sixty seconds apart from two roles — the numbers tell the two posting patterns apart on their own.
+
+---
+
+## 💻 Command Line: run it without writing Python
+
+The package installs the `sieve-core` command (entry point `sieve_core:main`):
+
+```bash
+sieve-core run INPUT.jsonl -o OUT.json --sync-window 60
+sieve-core --self-check
+```
+
+`run` reads one JSON object per line (UTF-8; `item_id`, `author_id`, `author_role` and `content` are required, `references` and `timestamp` are optional) and writes the result document: the engine name and version, the facts, the settings (`params`), the input record (`input_items` and `input_sha256` — the SHA-256 of the input bytes after `\r\n` is normalized to `\n`), and the `stats` with `timestamped_items` and `sync_window` appended. The same input always reproduces the same document byte for byte.
+
+The output file is a new file only: when the path already exists, the command exits 2 with the word `output_exists` and the file stays untouched. A broken line is reported as one closed word per line, `lineno: word`, and the command exits 1 without writing the file: `bad_json`, `not_object`, `missing_field`, `bad_type`, `unknown_field`, `bad_timestamp`, `duplicate_id`, and — in the "references" relation mode — `unknown_reference`. Exit codes: 0 = the document is written, 1 = input issues, 2 = usage (unknown options, out-of-range values, `output_exists`, unreadable input). Standard output carries the count line and the issue words only; item content and author IDs never reach any output stream. `--self-check` runs the bundled seven-item sample and compares the result document with the fixed expectation.
 
 ---
 

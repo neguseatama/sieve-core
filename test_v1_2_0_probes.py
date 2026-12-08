@@ -653,16 +653,16 @@ class TestCo2T14Docs(unittest.TestCase):
 
 
 class TestCo2T15Version(unittest.TestCase):
-    """CO2-T15: version 1.2.0 is consistent across pyproject, READMEs and
+    """CO2-T15: version 1.3.0 is consistent across pyproject, READMEs and
     CHANGELOG."""
 
     def test_co2_t15_version_consistency(self):
         pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-        self.assertIn('version = "1.2.0"', pyproject)
-        self.assertIn("v1.2.0-MVP", (REPO_ROOT / "README.md").read_text(encoding="utf-8"))
-        self.assertIn("v1.2.0-MVP", (REPO_ROOT / "README.ja.md").read_text(encoding="utf-8"))
+        self.assertIn('version = "1.3.0"', pyproject)
+        self.assertIn("v1.3.0-MVP", (REPO_ROOT / "README.md").read_text(encoding="utf-8"))
+        self.assertIn("v1.3.0-MVP", (REPO_ROOT / "README.ja.md").read_text(encoding="utf-8"))
         changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-        self.assertIn("## [1.2.0]", changelog)
+        self.assertIn("## [1.3.0]", changelog)
 
 
 if __name__ == "__main__":
