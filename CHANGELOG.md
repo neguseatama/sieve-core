@@ -5,6 +5,73 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-08
+
+### Added
+- **Timeline observation**: `GenericItemInput` accepts an optional
+  `timestamp` argument (appended after the existing arguments) — None
+  (no time is known) or a non-negative integer of seconds on the epoch
+  the caller decides. Validation is fail-closed and batched: a bad
+  timestamp raises `ValueError` listing the offending item IDs ascending
+  (`invalid timestamp for items: a1, c1`), never item content. Times are
+  observation data only: they never take part in edges, clusters or
+  scores, and the fact split and the confidence scores are identical
+  with and without them.
+- **`sync_window` argument on `SieveCoreEngine.process()`** (appended
+  after the existing arguments, default `None`): an integer of one
+  second or more. When given, every fact carries a `synchrony` record
+  (appended to `FactClusterOutput` with a default of `None`, so
+  positional construction is preserved). The record's keys are
+  `timestamped` (how many of the fact's items carry a time), `first`,
+  `last` and `span` (the earliest time, the latest time and their
+  difference), `window` (the width that was passed in), and
+  `window_start`, `window_count` and `window_roles` (the fullest window
+  of that width, bounds included — the items and the distinct roles
+  inside it). A tie goes to the earliest start. A fact with no timed
+  items gets the bare record `{"timestamped": 0}`. Without a
+  `sync_window` every record is None and the output matches the older
+  engine byte for byte. The pure function behind the record,
+  `synchrony_record(timestamped, window)`, is public; neither it nor the
+  engine ever reads a clock.
+- **The `sieve-core` command** (entry point `sieve_core:main`; the module
+  stays a single file). `sieve-core run INPUT.jsonl -o OUT.json` reads
+  one JSON object per line (UTF-8; `item_id`, `author_id`, `author_role`
+  and `content` are required, `references` and `timestamp` are optional)
+  and writes the result document: the engine name and version, the
+  facts, the settings (`params`), the input record (`record.input_items`
+  and `record.input_sha256`, the SHA-256 of the input bytes after
+  `\r\n` is normalized to `\n`), and the `stats` with two appended keys
+  (`timestamped_items`, the items that kept a time after the density
+  filter, and `sync_window`). The same input therefore reproduces the
+  same document byte for byte. The output file is a new file only: an
+  existing path exits 2 with the word `output_exists` and the file
+  stays untouched. A broken line is reported as one closed word per
+  line (`lineno: word`) — `bad_json`, `not_object`, `missing_field`,
+  `bad_type`, `unknown_field`, `bad_timestamp`, `duplicate_id` and, in
+  the "references" relation mode, `unknown_reference` — and the command
+  exits 1 without writing the file. Exit codes: 0 = the document is
+  written, 1 = input issues, 2 = usage (unknown options, out-of-range
+  values, `output_exists`, unreadable input). Standard output carries
+  the count line and the issue words only; item content and author IDs
+  never reach any output stream. `sieve-core --self-check` runs the
+  bundled seven-item sample and compares the result document with the
+  fixed expectation.
+- **Wider CI matrix**: the tests now also run on Windows and macOS
+  alongside Ubuntu for Python 3.8 through 3.12, and a gated distribution
+  job builds the wheel, installs it into a clean virtual environment and
+  runs the command from there.
+- **Release workflow**: a tag push builds the wheel and the sdist,
+  checks them against the tag version, extracts the CHANGELOG section as
+  the release body, runs the public text check on it, stages
+  `SHA256SUMS.txt`, attests build provenance and prepares a draft
+  GitHub Release with the wheel, the sdist and the checksums attached. A
+  manual run rehearses the same steps and creates no Release and no
+  attestation.
+
+### Changed
+- **Version bumped to 1.3.0**; the module docstring's version label
+  follows the READMEs.
+
 ## [1.2.0] - 2026-11-08
 
 ### Added

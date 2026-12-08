@@ -1,0 +1,109 @@
+name: release
+
+# A tag run builds the files, attests them and prepares a DRAFT GitHub Release.
+# Nothing is published here: the draft is checked by hand, the same two files
+# are uploaded to PyPI, and then the draft is published.
+# A manual run (workflow_dispatch) is a rehearsal: it builds and checks
+# everything and keeps the files, but creates no Release and no attestation.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: extra public text patterns (repository secret)
+        shell: bash
+        env:
+          EXTRA_PATTERNS: ${{ secrets.PUBLIC_TEXT_EXTRA_PATTERNS }}
+        run: |
+          if [ -n "$EXTRA_PATTERNS" ]; then
+            printf '%s\n' "$EXTRA_PATTERNS" > "$RUNNER_TEMP/extra-patterns.txt"
+            echo "PUBLIC_TEXT_EXTRA_PATTERNS=$RUNNER_TEMP/extra-patterns.txt" >> "$GITHUB_ENV"
+          fi
+      - name: public text check
+        run: python tools/check_public_text.py
+      - name: determine version (tag runs use the tag, rehearsal uses pyproject)
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=$(python -c "import re; print(re.search(r'^version = \"([^\"]+)\"', open('pyproject.toml').read(), re.M).group(1))")" >> "$GITHUB_OUTPUT"
+          fi
+      - name: install build tool
+        run: python -m pip install --upgrade pip build
+      - name: build sdist and wheel
+        run: python -m build
+      - name: verify version matches artifact filenames (also on rehearsal)
+        run: |
+          python tools/check_release_version.py \
+            --tag "v${{ steps.ver.outputs.version }}" --dist dist
+      - name: extract changelog body
+        run: |
+          python tools/extract_changelog.py \
+            "${{ steps.ver.outputs.version }}" > release_body.md
+      - name: public text check of the release body (fails before publishing)
+        run: python tools/check_public_text.py --text release_body.md
+      - name: stage release assets (wheel, sdist, SHA256SUMS)
+        run: |
+          mkdir release-assets
+          cp dist/*.whl dist/*.tar.gz release-assets/
+          cd release-assets
+          sha256sum *.whl *.tar.gz > SHA256SUMS.txt
+      - name: verify the staged files against SHA256SUMS.txt
+        run: |
+          cd release-assets
+          sha256sum -c SHA256SUMS.txt
+      - name: verify release assets (fails when wheel or sdist is missing)
+        run: python tools/check_release_assets.py --assets-dir release-assets
+      - name: keep artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-files
+          path: |
+            dist/
+            release-assets/
+            release_body.md
+      - name: generate provenance attestation
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            dist/*.whl
+            dist/*.tar.gz
+      - name: create DRAFT GitHub Release with the staged assets
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --draft --verify-tag \
+            --title "$GITHUB_REF_NAME" \
+            --notes-file release_body.md \
+            release-assets/*.whl release-assets/*.tar.gz release-assets/SHA256SUMS.txt
+      - name: verify the draft Release has the wheel and sdist attached (before anything is published)
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in 1 2 3 4 5 6; do
+            gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" > releases.json
+            if python tools/check_release_assets.py --release-json releases.json --tag "$GITHUB_REF_NAME"; then exit 0; fi
+            sleep 5
+          done
+          exit 1

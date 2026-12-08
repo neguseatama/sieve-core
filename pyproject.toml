@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sieve-core-engine"
-version = "1.2.0"
+version = "1.3.0"
 description = "Core logic and base components for the Sieve ecosystem"
 readme = "README.md"
 authors = [
@@ -31,6 +31,9 @@ dependencies = []
 "Bug Tracker" = "https://github.com/neguseatama/sieve-core/issues"
 Homepage = "https://github.com/neguseatama/sieve-core"
 Repository = "https://github.com/neguseatama/sieve-core.git"
+
+[project.scripts]
+sieve-core = "sieve_core:main"
 
 [tool.setuptools]
 py-modules = ["sieve_core"]
