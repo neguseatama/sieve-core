@@ -27,7 +27,7 @@ This project instead focuses on "extraction": rather than generating new sentenc
 ### 3. Design decision: LLMs are not the decision-maker
 Many existing implementations use an LLM directly to judge "is this true or not." But since an LLM can itself hallucinate, putting the LLM at the center of that judgment creates a fundamental contradiction.
 
-So this project deliberately keeps LLMs and other probabilistic methods out of the decision-making core. Judgments are made entirely through graph theory (undirected connected components in the default "similarity" mode — symmetric edges detected via a Tarjan-style traversal — or strongly connected components of directed citation edges in the "references" mode), set operations (n-gram Jaccard / overlap coefficient), and a deterministic scoring function based on the count of independent sources — so that a human can trace the entire decision path. This lets us explain "why this conclusion was reached" without going through any probabilistic internal state. (To be clear: being deterministic does not guarantee that the output is true. It is a design choice that guarantees the explainability of the decision process, not the correctness of its content.)
+So this project deliberately keeps LLMs and other probabilistic methods out of the decision-making core. Judgments are made entirely through graph theory (undirected connected components in the default "similarity" mode — symmetric edges detected with Tarjan's algorithm — or strongly connected components of directed citation edges in the "references" mode), set operations (n-gram Jaccard / overlap coefficient), and a deterministic scoring function based on the count of independent sources — so that a human can trace the entire decision path. This lets us explain "why this conclusion was reached" without going through any probabilistic internal state. (To be clear: being deterministic does not guarantee that the output is true. It is a design choice that guarantees the explainability of the decision process, not the correctness of its content.)
 
 `Sieve-Core` is the core engine that applies the design philosophy of "Sieve-AI"—a "sieve of set theory" inspired by the Sieve of Eratosthenes—to the more general domain of text and data processing.
 
@@ -50,7 +50,7 @@ With 1.3.0 the whole pipeline also runs from the shell without writing Python (`
 2. **Zero-Dependencies as a constraint on the core**
    * The core engine (`sieve_core.py`) is self-contained using only Python's standard library, with no external dependencies. This gives it strong portability and removes, for the core itself, any risk from third-party package vulnerabilities. This does not restrict you from injecting external libraries (e.g. an embedding model) into `density_fn` / `similarity_fn` — see the plugin examples below.
 3. **Determinism as a controller**
-   * A design philosophy in which AI is not the source of the final output, but is instead constrained by the outermost algorithm (a competitive-programming-style approach) acting as an "evaluation function / type converter."
+   * A design philosophy in which AI is not the source of the final output, but is instead constrained by the outermost algorithm (an approach familiar from competitive programming) acting as an "evaluation function / type converter."
 
 ---
 

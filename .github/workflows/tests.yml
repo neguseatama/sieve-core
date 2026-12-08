@@ -8,16 +8,19 @@ on:
 
 jobs:
   test:
-    name: Test (Python ${{ matrix.python-version }})
-    runs-on: ubuntu-latest
+    name: Test (Python ${{ matrix.python-version }} on ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
         python-version: ["3.8", "3.9", "3.10", "3.11", "3.12"]
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
@@ -27,17 +30,42 @@ jobs:
       # Sieve-Core's core engine has zero external dependencies by design,
       # so there is no `pip install -r requirements.txt` step here on purpose.
       - name: Run unit tests
-        run: python3 -m unittest discover -v
+        run: python -m unittest discover -v
 
       - name: Run example.py (smoke test)
-        run: python3 example.py
+        run: python example.py
+
+      - name: extra public text patterns (repository secret)
+        shell: bash
+        env:
+          EXTRA_PATTERNS: ${{ secrets.PUBLIC_TEXT_EXTRA_PATTERNS }}
+        run: |
+          if [ -n "$EXTRA_PATTERNS" ]; then
+            printf '%s\n' "$EXTRA_PATTERNS" > "$RUNNER_TEMP/extra-patterns.txt"
+            echo "PUBLIC_TEXT_EXTRA_PATTERNS=$RUNNER_TEMP/extra-patterns.txt" >> "$GITHUB_ENV"
+          fi
+
+      - name: public text check
+        run: python tools/check_public_text.py
+
+      - name: self-check (bundled sample)
+        run: python sieve_core.py --self-check
+
+      - name: PR commit message check
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          BASE="${{ github.event.pull_request.base.sha }}"
+          HEAD="${{ github.event.pull_request.head.sha }}"
+          git log --format=%B "${BASE}..${HEAD}" > commit_messages.txt
+          python tools/check_public_text.py --text commit_messages.txt
 
   benchmark:
     name: Benchmark (smoke test)
     runs-on: ubuntu-latest
     # Runs on a single Python version only, as a separate job from the test
     # matrix above. benchmark.py isn't an assertion-based test, and running
-    # its full N=50..2000 sweep on every one of the 5 matrix versions would
+    # its full N=50..2000 sweep on every one of the matrix versions would
     # burn CI minutes without adding real coverage beyond "does it still run".
     steps:
       - name: Check out repository
@@ -49,4 +77,28 @@ jobs:
           python-version: "3.12"
 
       - name: Run benchmark.py
-        run: python3 benchmark.py
+        run: python benchmark.py
+
+  distribution:
+    name: Distribution (wheel install, self-check, run)
+    # Runs the gated probe (an environment variable turns it on): the wheel
+    # is built from this tree, installed into a clean virtual environment
+    # with no other packages, and the installed `sieve-core` command runs
+    # the self-check and the bundled sample from there.
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: install a build-capable setuptools
+        run: python -m pip install --upgrade "setuptools>=77" wheel
+
+      - name: run the gated distribution probe
+        run: python -m unittest test_v1_3_0_distribution -v
+        env:
+          CORE_DIST_TESTS: "1"
