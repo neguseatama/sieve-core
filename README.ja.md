@@ -1,4 +1,4 @@
-# Sieve-Core (v1.3.0-MVP)
+# Sieve-Core (v1.4.0-MVP)
 
 **[English](./README.md) | 日本語**
 
@@ -235,6 +235,8 @@ sieve-core --self-check
 `run` は 1 行 1 項目の JSON オブジェクト（UTF-8。必須は `item_id`・`author_id`・`author_role`・`content`、任意は `references`・`timestamp`）を読み、結果文書を書きます: エンジン名と版、事実、設定（`params`）、入力の記録（`input_items` と `input_sha256` — 入力バイトの `\r\n` を `\n` に正規化した後の SHA-256）、そして `stats` に `timestamped_items` と `sync_window` を追加。同じ入力はいつでも同じ文書をバイト単位で再現します。
 
 出力ファイルは新規のみです: パスが既に存在するときは `output_exists` の 1 語とともに終了コード 2 で終わり、既存のファイルは変わりません。壊れた行は `行番号: 語` の形で閉じた語を 1 行に 1 語ずつ出し、ファイルを書かずに終了コード 1 で終わります: `bad_json`、`not_object`、`missing_field`、`bad_type`、`unknown_field`、`bad_timestamp`、`duplicate_id`、そして "references" モードでは `unknown_reference`。終了コード: 0 = 文書を書いた、1 = 入力の指摘、2 = 使い方（未知のオプション、範囲外の値、`output_exists`、入力が読めない）。標準出力は件数行と指摘の語のみで、項目の本文と著者 ID はどの出力ストリームにも現れません。`--self-check` は同梱の 7 項目のサンプルを実行し、結果文書を固定の期待と比較します。
+
+結果文書は読み返せるようにできています。3 つのコマンドはどれも標準出力にだけ書き、ファイルは作りません。`sieve-core verify INPUT.jsonl RESULT.json` は、記録された `params` で入力を実行し直し、組み立てた結果文書を記録とバイト単位で比べます: `verify: reproduced`（終了コード 0）、または `verify: changed`（終了コード 1）に続いて原因語 `input_changed`、`engine_version_changed`、`facts_changed` を、当てはまるもの全てを重複なくこの順で並べます。`sieve-core diff A.json B.json` は 2 つの結果文書を JSON で並べます: 事実は `item_ids` の集合が同じものを同じ事実とみなし、報告は `same`・`changed`・`only_a`・`only_b` の件数、変わった事実の両方の値（`independent_sources_count`、`confidence_score`、`cycles`、`synchrony`）、値が違う `params` の両方の値、入力の指紋が同じか（`input_same`）を運びます。項目の本文は報告に入りません。`sieve-core explain RESULT.json FACT_ID --input INPUT.jsonl` は、確信度がどう決まったかを見せます: 各項目の `item_id`・`author_id`・`author_role`・密度、独立な出どころの数と数えた単位、シグモイドの入力と指数、丸め前と丸め後の得点です。`explain` は、再計算した得点が記録と違えば `record_mismatch`、記録にない FACT_ID なら `fact_not_found`、入力の指紋が `record.input_sha256` と違えば `input_changed` で終了コード 1。結果文書として読めない記録は `bad_record` で終了コード 2 です。3 つのコマンドの詳しい歩き方と、独立な出どころの数の数え方は `docs/verify-diff-explain.md` にあります。
 
 ---
 

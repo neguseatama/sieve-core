@@ -1,5 +1,5 @@
 """
-Sieve-Core (v1.3.0-MVP)
+Sieve-Core (v1.4.0-MVP)
 Deterministic Fact-Checking & Extraction Engine
 
 Author: Kai IWASAKI
@@ -44,7 +44,7 @@ import sys
 from pathlib import Path
 from typing import Callable, List, Dict, Set, Tuple, Any
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 # ------------------------------------------------------------- vocabulary
 # Closed vocabularies of the command line and the observation record.

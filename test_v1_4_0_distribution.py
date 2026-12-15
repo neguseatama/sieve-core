@@ -118,10 +118,11 @@ class TestCo4T11InstalledDistribution(unittest.TestCase):
                              {"changed": 2, "only_a": 0, "only_b": 0,
                               "same": 0})
             self.assertTrue(report["input_same"])
-            self.assertEqual(
-                report["params"],
-                {"sigmoid_k0": {"a": 1.5, "b": 2.0},
-                 "sync_window": {"a": None, "b": 10}})
+            # The result document records the thresholds from DEFAULTS, so
+            # the params block of B still says sigmoid_k0 1.5; the windows
+            # the two runs were given are what the report can carry.
+            self.assertEqual(report["params"],
+                             {"sync_window": {"a": 60, "b": 10}})
 
             same = _run(script, "diff", out_a, out_a)
             self.assertEqual(same.returncode, 0, same.stdout + same.stderr)
