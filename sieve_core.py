@@ -26,8 +26,14 @@ Description:
     Command line: `sieve-core run INPUT.jsonl -o OUT.json` reads one JSON
     object per line and writes the result document (engine version,
     settings, input fingerprint), and `sieve-core --self-check` compares
-    the bundled sample with its fixed expectation. Item content and author
-    IDs never reach the output streams.
+    the bundled sample with its fixed expectation. Three commands read
+    result documents back without touching any file: `sieve-core verify
+    INPUT.jsonl RESULT.json` re-runs the recorded params and compares,
+    `sieve-core diff A.json B.json` lines two documents up, and
+    `sieve-core explain RESULT.json FACT_ID --input INPUT.jsonl` shows
+    how one fact's confidence was reached. Item content never reaches
+    the output streams of any command; `explain` reports the author IDs
+    of a fact's items alongside their roles and densities.
 """
 
 import argparse
@@ -49,6 +55,10 @@ INPUT_ISSUE_WORDS = (
     "bad_timestamp", "duplicate_id", "unknown_reference",
 )
 USAGE_WORDS = ("output_exists",)
+CAUSE_WORDS = (
+    "input_changed", "engine_version_changed", "facts_changed",
+)
+RECORD_ERROR_WORDS = ("record_mismatch", "fact_not_found", "bad_record")
 SYNCHRONY_KEYS = (
     "timestamped", "first", "last", "span", "window", "window_start",
     "window_count", "window_roles",
@@ -799,6 +809,13 @@ def _serialize(document):
                       indent=2) + "\n"
 
 
+def _input_digest(text):
+    """The input fingerprint recorded in `record.input_sha256`: the SHA-256
+    of the input bytes after CRLF is normalized to LF."""
+    normalized = text.replace("\r\n", "\n")
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
 def _run_pipeline(text, engine, relation_mode, sync_window):
     """Everything between the input text and the result document.
 
@@ -816,8 +833,7 @@ def _run_pipeline(text, engine, relation_mode, sync_window):
             obj.get("timestamp"))
         for _, obj in records
     ]
-    normalized = text.replace("\r\n", "\n")
-    digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    digest = _input_digest(text)
     results, stats = engine.process(
         items, relation_mode=relation_mode, sync_window=sync_window)
     document = _result_document(results, stats, items, relation_mode,
@@ -838,6 +854,302 @@ def _self_check():
 
 _SELF_CHECK_EXPECTED = _run_pipeline(
     _SAMPLE_JSONL, SieveCoreEngine(), "similarity", 60)[0]
+
+
+# -------------------------------------------------------- result documents
+# Reading a result document back: verify re-runs and compares, diff lines
+# two documents up, explain shows how one confidence was reached. All three
+# write no files and never put item content on any stream.
+
+_RESULT_PARAM_KEYS = (
+    "relation_mode", "sync_window", "density_threshold",
+    "exact_sim_threshold", "jaccard_merge_threshold",
+    "sigmoid_alpha", "sigmoid_k0",
+)
+_FACT_KEYS = ("fact_id", "representative_content", "item_ids",
+              "independent_sources_count", "confidence_score",
+              "cycles", "cites", "synchrony")
+# The fact fields `diff` compares; `fact_id` and the representative text
+# are not compared (the fact identity is the item_ids set).
+_DIFF_FACT_FIELDS = ("independent_sources_count", "confidence_score",
+                     "cycles", "synchrony")
+
+
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _check_result_document(document):
+    """Raise ValueError('bad_record') when the value cannot serve as a
+    result document: not the document shape, a broken fact entry, or
+    params the engine would reject. The check reads only what verify,
+    diff and explain need; it never looks at item content."""
+    if not isinstance(document, dict):
+        raise ValueError("bad_record")
+    if set(document) != {"engine", "facts", "params", "record", "stats"}:
+        raise ValueError("bad_record")
+    engine = document["engine"]
+    if (not isinstance(engine, dict)
+            or engine.get("name") != "sieve-core"
+            or not isinstance(engine.get("version"), str)
+            or not engine["version"]):
+        raise ValueError("bad_record")
+    facts = document["facts"]
+    if not isinstance(facts, list):
+        raise ValueError("bad_record")
+    for fact in facts:
+        if not isinstance(fact, dict) or set(fact) != set(_FACT_KEYS):
+            raise ValueError("bad_record")
+        if not isinstance(fact["fact_id"], str) or not fact["fact_id"]:
+            raise ValueError("bad_record")
+        if not isinstance(fact["representative_content"], str):
+            raise ValueError("bad_record")
+        item_ids = fact["item_ids"]
+        if (not isinstance(item_ids, list) or not item_ids
+                or not all(isinstance(v, str) for v in item_ids)):
+            raise ValueError("bad_record")
+        count = fact["independent_sources_count"]
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            raise ValueError("bad_record")
+        if not _is_number(fact["confidence_score"]):
+            raise ValueError("bad_record")
+        for key in ("cycles", "cites"):
+            if fact[key] is not None and not isinstance(fact[key], list):
+                raise ValueError("bad_record")
+        if (fact["synchrony"] is not None
+                and not isinstance(fact["synchrony"], dict)):
+            raise ValueError("bad_record")
+    params = document["params"]
+    if not isinstance(params, dict) or set(params) != set(_RESULT_PARAM_KEYS):
+        raise ValueError("bad_record")
+    if params["relation_mode"] not in ("similarity", "references"):
+        raise ValueError("bad_record")
+    window = params["sync_window"]
+    if (window is not None and (isinstance(window, bool)
+                                or not isinstance(window, int)
+                                or window < 1)):
+        raise ValueError("bad_record")
+    for key in ("density_threshold", "exact_sim_threshold",
+                "jaccard_merge_threshold"):
+        if not _is_number(params[key]) or not 0.0 <= params[key] <= 1.0:
+            raise ValueError("bad_record")
+    if not _is_number(params["sigmoid_alpha"]) or params["sigmoid_alpha"] <= 0:
+        raise ValueError("bad_record")
+    if not _is_number(params["sigmoid_k0"]) or params["sigmoid_k0"] < 0:
+        raise ValueError("bad_record")
+    record = document["record"]
+    if (not isinstance(record, dict)
+            or set(record) != {"input_items", "input_sha256"}
+            or not isinstance(record["input_sha256"], str)
+            or not record["input_sha256"]):
+        raise ValueError("bad_record")
+    items = record["input_items"]
+    if not isinstance(items, int) or isinstance(items, bool) or items < 0:
+        raise ValueError("bad_record")
+    if not isinstance(document["stats"], dict):
+        raise ValueError("bad_record")
+
+
+def verify(input_text, recorded_text):
+    """Re-run INPUT with the recorded params and compare with the record.
+
+    `input_text` is the JSONL input, `recorded_text` the result document
+    as it was written. Returns {"result": "reproduced", "causes": ()}
+    when the rebuilt document matches the record byte for byte, and
+    {"result": "changed", "causes": (...)} otherwise, with every cause
+    word that applies, in CAUSE_WORDS order, without duplicates. The
+    cause words name what moved: `input_changed` (the input fingerprint
+    differs from `record.input_sha256`), `engine_version_changed`
+    (`engine.version` differs from this version), `facts_changed` (the
+    re-run facts differ from the recorded ones). Raises
+    ValueError('bad_record') when the record cannot serve as a result
+    document. Writes no files.
+    """
+    try:
+        recorded = json.loads(recorded_text)
+    except ValueError:
+        raise ValueError("bad_record")
+    _check_result_document(recorded)
+    params = recorded["params"]
+    engine = SieveCoreEngine(
+        density_threshold=params["density_threshold"],
+        exact_sim_threshold=params["exact_sim_threshold"],
+        jaccard_merge_threshold=params["jaccard_merge_threshold"],
+        sigmoid_alpha=params["sigmoid_alpha"],
+        sigmoid_k0=params["sigmoid_k0"],
+    )
+    rebuilt, issues, _ = _run_pipeline(
+        input_text, engine, params["relation_mode"], params["sync_window"])
+    if (rebuilt is not None
+            and rebuilt.encode("utf-8") == recorded_text.encode("utf-8")):
+        return {"result": "reproduced", "causes": ()}
+    causes = []
+    if _input_digest(input_text) != recorded["record"]["input_sha256"]:
+        causes.append("input_changed")
+    if recorded["engine"]["version"] != __version__:
+        causes.append("engine_version_changed")
+    if rebuilt is None:
+        # The recorded input was valid, so a rebuild that fails means the
+        # input moved away from what the record was built from.
+        causes.append("facts_changed")
+    elif json.loads(rebuilt)["facts"] != recorded["facts"]:
+        causes.append("facts_changed")
+    return {"result": "changed", "causes": tuple(causes)}
+
+
+def diff(record_a, record_b):
+    """Compare two result documents.
+
+    Facts match by their `item_ids` sets; `fact_id` is not compared (it
+    can move), and the representative text is not part of the report.
+    Returns the report with the keys `facts` (the `same`, `changed`,
+    `only_a` and `only_b` counts), `changed` (one entry per changed
+    fact, ordered by the fact's `item_ids` ascending, carrying the names
+    and both values of every differing field among
+    `independent_sources_count`, `confidence_score`, `cycles` and
+    `synchrony`), `params` (the names and both values of every differing
+    setting) and `input_same` (whether the two input fingerprints
+    agree). Raises ValueError('bad_record') when either document cannot
+    serve as a result document.
+    """
+    _check_result_document(record_a)
+    _check_result_document(record_b)
+    facts_a = {frozenset(f["item_ids"]): f for f in record_a["facts"]}
+    facts_b = {frozenset(f["item_ids"]): f for f in record_b["facts"]}
+    same = changed = only_a = only_b = 0
+    changed_entries = []
+    for key, fact_a in facts_a.items():
+        fact_b = facts_b.get(key)
+        if fact_b is None:
+            only_a += 1
+            continue
+        entry = {}
+        for field in _DIFF_FACT_FIELDS:
+            if fact_a[field] != fact_b[field]:
+                entry[field] = {"a": fact_a[field], "b": fact_b[field]}
+        if entry:
+            changed += 1
+            entry["item_ids"] = sorted(key)
+            changed_entries.append(entry)
+        else:
+            same += 1
+    for key in facts_b:
+        if key not in facts_a:
+            only_b += 1
+    changed_entries.sort(key=lambda entry: entry["item_ids"])
+    params = {}
+    for key in sorted(_RESULT_PARAM_KEYS):
+        value_a = record_a["params"][key]
+        value_b = record_b["params"][key]
+        if value_a != value_b:
+            params[key] = {"a": value_a, "b": value_b}
+    return {
+        "changed": changed_entries,
+        "facts": {"changed": changed, "only_a": only_a,
+                  "only_b": only_b, "same": same},
+        "input_same": (record_a["record"]["input_sha256"]
+                       == record_b["record"]["input_sha256"]),
+        "params": params,
+    }
+
+
+def explain(record, input_text, fact_id):
+    """Show how one fact's confidence was reached, as numbers.
+
+    `input_text` must carry the same fingerprint the record recorded,
+    or the word `input_changed` is raised. Returns the report: the
+    fact's items (item_id, author_id, author_role and the default
+    density of the content), the independent source count `k` with the
+    unit it was counted in, the sigmoid inputs and exponent, and the
+    score before rounding and as the record holds it. Raises
+    ValueError('fact_not_found') for a FACT_ID the record does not
+    carry, and ValueError('record_mismatch') — with no report — when
+    the recomputed score disagrees with the recorded one. Item content
+    is never part of the report.
+    """
+    _check_result_document(record)
+    if _input_digest(input_text) != record["record"]["input_sha256"]:
+        raise ValueError("input_changed")
+    fact = None
+    for entry in record["facts"]:
+        if entry["fact_id"] == fact_id:
+            fact = entry
+            break
+    if fact is None:
+        raise ValueError("fact_not_found")
+    records, issues = _read_jsonl(input_text, "similarity")
+    if issues:
+        # A matching fingerprint leaves no room for a broken line; treat
+        # it as a record that does not match its input.
+        raise ValueError("record_mismatch")
+    by_id = {obj["item_id"]: obj for _, obj in records}
+    items = []
+    roles = set()
+    for item_id in fact["item_ids"]:
+        obj = by_id.get(item_id)
+        if obj is None:
+            raise ValueError("record_mismatch")
+        roles.add(obj["author_role"])
+        items.append({
+            "item_id": item_id,
+            "author_id": obj["author_id"],
+            "author_role": obj["author_role"],
+            "density": SieveCoreEngine()._default_density_fn(obj["content"]),
+        })
+    alpha = record["params"]["sigmoid_alpha"]
+    k0 = record["params"]["sigmoid_k0"]
+    k = len(roles)
+    exponent = alpha * (k - k0)
+    raw = 1.0 / (1.0 + math.exp(-exponent))
+    score = round(round(raw, 4), 6)
+    if score != fact["confidence_score"]:
+        raise ValueError("record_mismatch")
+    return {
+        "fact_id": fact["fact_id"],
+        "items": items,
+        "independent_sources_count": k,
+        "independent_sources_unit": "author_roles",
+        "params": {"sigmoid_alpha": alpha, "sigmoid_k0": k0},
+        "exponent": exponent,
+        "confidence_score_raw": raw,
+        "confidence_score": fact["confidence_score"],
+    }
+
+
+def _read_recorded_text(path):
+    """The recorded document file as text, or a line for the error
+    stream: the cannot-read line for an unreadable path, the closed word
+    for bytes no document can be read from."""
+    try:
+        raw = Path(path).read_bytes()
+    except OSError:
+        return None, "sieve-core: cannot read %s\n" % path
+    try:
+        return raw.decode("utf-8"), None
+    except UnicodeDecodeError:
+        return None, "bad_record\n"
+
+
+def _read_input_text(path):
+    """The input file as text, or a line for the error stream."""
+    try:
+        raw = Path(path).read_bytes()
+    except OSError:
+        return None, "sieve-core: cannot read %s\n" % path
+    try:
+        return raw.decode("utf-8"), None
+    except UnicodeDecodeError:
+        return None, "sieve-core: cannot read %s\n" % path
+
+
+def _parse_recorded(text):
+    """Parse and validate one recorded document (bad_record on failure)."""
+    try:
+        document = json.loads(text)
+    except ValueError:
+        raise ValueError("bad_record")
+    _check_result_document(document)
+    return document
 
 
 def _build_parser():
@@ -866,6 +1178,22 @@ def _build_parser():
                      default=DEFAULTS["sigmoid_alpha"])
     run.add_argument("--sigmoid-k0", type=float,
                      default=DEFAULTS["sigmoid_k0"])
+    verify_cmd = sub.add_parser(
+        "verify",
+        help="re-run INPUT.jsonl with the recorded params and compare")
+    verify_cmd.add_argument("input", metavar="INPUT.jsonl")
+    verify_cmd.add_argument("record", metavar="RESULT.json")
+    diff_cmd = sub.add_parser(
+        "diff", help="compare two result documents as JSON")
+    diff_cmd.add_argument("record_a", metavar="A.json")
+    diff_cmd.add_argument("record_b", metavar="B.json")
+    explain_cmd = sub.add_parser(
+        "explain",
+        help="show how one fact's confidence was reached, as JSON")
+    explain_cmd.add_argument("record", metavar="RESULT.json")
+    explain_cmd.add_argument("fact_id", metavar="FACT_ID")
+    explain_cmd.add_argument("--input", required=True, metavar="INPUT.jsonl",
+                             help="the input the record was built from")
     return parser
 
 
@@ -924,6 +1252,82 @@ def _cmd_run(args):
     return 0
 
 
+def _cmd_verify(args):
+    recorded_text, problem = _read_recorded_text(args.record)
+    if problem:
+        sys.stderr.write(problem)
+        return 2
+    input_text, problem = _read_input_text(args.input)
+    if problem:
+        sys.stderr.write(problem)
+        return 2
+    try:
+        outcome = verify(input_text, recorded_text)
+    except ValueError as exc:
+        if str(exc) == "bad_record":
+            sys.stderr.write("bad_record\n")
+            return 2
+        raise
+    if outcome["result"] == "reproduced":
+        sys.stdout.write("verify: reproduced\n")
+        return 0
+    sys.stdout.write("verify: changed\n")
+    for word in outcome["causes"]:
+        sys.stdout.write("%s\n" % word)
+    return 1
+
+
+def _cmd_diff(args):
+    text_a, problem = _read_recorded_text(args.record_a)
+    if problem:
+        sys.stderr.write(problem)
+        return 2
+    text_b, problem = _read_recorded_text(args.record_b)
+    if problem:
+        sys.stderr.write(problem)
+        return 2
+    try:
+        record_a = _parse_recorded(text_a)
+        record_b = _parse_recorded(text_b)
+        report = diff(record_a, record_b)
+    except ValueError as exc:
+        if str(exc) == "bad_record":
+            sys.stderr.write("bad_record\n")
+            return 2
+        raise
+    sys.stdout.write(_serialize(report))
+    counts = report["facts"]
+    differing = (bool(report["changed"]) or bool(report["params"])
+                 or counts["changed"] or counts["only_a"] or counts["only_b"]
+                 or not report["input_same"])
+    return 1 if differing else 0
+
+
+def _cmd_explain(args):
+    recorded_text, problem = _read_recorded_text(args.record)
+    if problem:
+        sys.stderr.write(problem)
+        return 2
+    input_text, problem = _read_input_text(args.input)
+    if problem:
+        sys.stderr.write(problem)
+        return 2
+    try:
+        record = _parse_recorded(recorded_text)
+        report = explain(record, input_text, args.fact_id)
+    except ValueError as exc:
+        word = str(exc)
+        if word == "bad_record":
+            sys.stderr.write("bad_record\n")
+            return 2
+        if word in CAUSE_WORDS + RECORD_ERROR_WORDS:
+            sys.stderr.write("%s\n" % word)
+            return 1
+        raise
+    sys.stdout.write(_serialize(report))
+    return 0
+
+
 def main(argv=None):
     """The console entry point of the sieve-core command."""
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -931,10 +1335,16 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.self_check:
         return _self_check()
-    if args.command != "run":
-        parser.print_usage(sys.stderr)
-        return 2
-    return _cmd_run(args)
+    if args.command == "run":
+        return _cmd_run(args)
+    if args.command == "verify":
+        return _cmd_verify(args)
+    if args.command == "diff":
+        return _cmd_diff(args)
+    if args.command == "explain":
+        return _cmd_explain(args)
+    parser.print_usage(sys.stderr)
+    return 2
 
 
 if __name__ == "__main__":
