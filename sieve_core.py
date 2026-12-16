@@ -67,8 +67,9 @@ SYNCHRONY_KEYS = (
 _REQUIRED_FIELDS = ("item_id", "author_id", "author_role", "content")
 _INPUT_FIELDS = _REQUIRED_FIELDS + ("references", "timestamp")
 
-# The default settings, echoed in the result document and used as the
-# command-line defaults. They match the SieveCoreEngine constructor.
+# The default settings, used as the command-line defaults. They match
+# the SieveCoreEngine constructor; the result document records the
+# values the engine instance actually carries.
 DEFAULTS = {
     "density_threshold": 0.35,
     "exact_sim_threshold": 0.65,
@@ -763,8 +764,13 @@ def _read_jsonl(text, relation_mode):
 
 
 def _result_document(results, stats, items, relation_mode, sync_window,
-                     digest):
-    """The result document: engine, facts, params, record, stats."""
+                     digest, engine):
+    """The result document: engine, facts, params, record, stats.
+
+    The `params` block echoes the settings this run actually used: the
+    relation mode and window that were passed in, and the thresholds the
+    engine instance carries (which the command line and the engine
+    arguments alike flow into)."""
     dropped_ids = {entry["item_id"] for entry in stats["dropped"]}
     timestamped_items = sum(
         1 for item in items
@@ -786,11 +792,11 @@ def _result_document(results, stats, items, relation_mode, sync_window,
     params = {
         "relation_mode": relation_mode,
         "sync_window": sync_window,
-        "density_threshold": DEFAULTS["density_threshold"],
-        "exact_sim_threshold": DEFAULTS["exact_sim_threshold"],
-        "jaccard_merge_threshold": DEFAULTS["jaccard_merge_threshold"],
-        "sigmoid_alpha": DEFAULTS["sigmoid_alpha"],
-        "sigmoid_k0": DEFAULTS["sigmoid_k0"],
+        "density_threshold": engine.density_threshold,
+        "exact_sim_threshold": engine.exact_sim_threshold,
+        "jaccard_merge_threshold": engine.jaccard_merge_threshold,
+        "sigmoid_alpha": engine.sigmoid_alpha,
+        "sigmoid_k0": engine.sigmoid_k0,
     }
     return {
         "engine": {"name": "sieve-core", "version": __version__},
@@ -837,7 +843,7 @@ def _run_pipeline(text, engine, relation_mode, sync_window):
     results, stats = engine.process(
         items, relation_mode=relation_mode, sync_window=sync_window)
     document = _result_document(results, stats, items, relation_mode,
-                                sync_window, digest)
+                                sync_window, digest, engine)
     return _serialize(document), None, document
 
 
