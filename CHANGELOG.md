@@ -5,6 +5,73 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-15
+
+### Added
+- **`sieve-core verify INPUT.jsonl RESULT.json`** (the module function
+  `verify(input_text, recorded_text)` behind it): re-runs the input with
+  the `params` recorded in the result document and compares the rebuilt
+  document with the record byte for byte. The outcome is
+  `verify: reproduced` (exit 0) when the bytes match, otherwise
+  `verify: changed` (exit 1) followed by the cause words `input_changed`
+  (the input fingerprint differs from `record.input_sha256`),
+  `engine_version_changed` (`engine.version` differs from this version)
+  and `facts_changed` (the re-run facts differ from the recorded ones) —
+  every cause that applies, no duplicates, in this order. Usage errors
+  and records that cannot serve as a result document exit 2 with
+  `bad_record`. The command writes no files and keeps the input and the
+  record byte for byte.
+- **`sieve-core diff A.json B.json`** (the module function
+  `diff(record_a, record_b)`): lines two result documents up and prints
+  the report as JSON on standard output, keys ascending. Facts match by
+  their `item_ids` sets — `fact_id` is not compared — and item content
+  never enters the report. The report carries the `facts` counts
+  (`same`, `changed`, `only_a`, `only_b`), one `changed` entry per
+  changed fact (ordered by `item_ids` ascending, with both values of
+  every differing field among `independent_sources_count`,
+  `confidence_score`, `cycles` and `synchrony`), both values of every
+  differing `params` entry, and `input_same`. Exit codes: 0 = no
+  difference, 1 = difference, 2 = usage (including `bad_record`).
+- **`sieve-core explain RESULT.json FACT_ID --input INPUT.jsonl`** (the
+  module function `explain(record, input_text, fact_id)`): shows how
+  one fact's confidence was reached, as JSON. The input must carry the
+  fingerprint the record recorded, otherwise the word is
+  `input_changed` (exit 1) and nothing is printed. The report lists
+  each of the fact's items (`item_id`, `author_id`, `author_role` and
+  the default density of the content), the independent source count `k`
+  with the unit it was counted in (`author_roles` — the distinct
+  `author_role` values of the fact's items; authors and items are not
+  counted), the sigmoid inputs (`sigmoid_alpha`, `sigmoid_k0`), the
+  exponent `alpha*(k-k0)`, and the score before rounding
+  (`confidence_score_raw`) and as the record holds it
+  (`confidence_score`). An unknown FACT_ID is `fact_not_found` (exit
+  1); when the recomputed score disagrees with the recorded
+  `confidence_score`, nothing is printed and the word is
+  `record_mismatch` (exit 1). Item content is never part of the report.
+- **New closed words** in the vocabulary table (both READMEs and the
+  structure probes keep the three sources in the same order): the cause
+  words `input_changed`, `engine_version_changed`, `facts_changed` and
+  the record error words `record_mismatch`, `fact_not_found`,
+  `bad_record`. The words `run` already reports (`bad_json`,
+  `not_object`, `missing_field`, `bad_type`, `unknown_field`,
+  `bad_timestamp`, `duplicate_id`, `unknown_reference`, and
+  `output_exists`) and the `synchrony` keys they accompany
+  (`timestamped`, `first`, `last`, `span`, `window`, `window_start`,
+  `window_count`, `window_roles`, with the `stats` keys
+  `timestamped_items` and `sync_window`) keep their meaning and order.
+- **`docs/verify-diff-explain.md`**: one page (English and Japanese) on
+  the three commands, with a section on how `k` is counted.
+- **CI**: the distribution job also builds the wheel, installs it into
+  a clean virtual environment and runs `verify`, `diff` and `explain`
+  from there.
+
+### Changed
+- **Version bumped to 1.4.0**; the module docstring's version label
+  follows the READMEs. The result document keeps its 1.3.0 bytes except
+  for the engine version label, which now reads `1.4.0`: for the same
+  input and settings, the facts, `params`, `record` and `stats` are
+  byte-identical to the 1.3.0 release.
+
 ## [1.3.0] - 2026-12-08
 
 ### Added

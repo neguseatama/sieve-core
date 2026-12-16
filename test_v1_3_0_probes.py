@@ -422,7 +422,7 @@ class TestCo3T06CommandLineRun(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             doc = json.loads(out.read_text(encoding="utf-8"))
             self.assertEqual(doc["engine"],
-                             {"name": "sieve-core", "version": "1.3.0"})
+                             {"name": "sieve-core", "version": "1.4.0"})
             self.assertEqual(doc["record"], {
                 "input_items": 7, "input_sha256": SAMPLE_SHA256})
             self.assertEqual(doc["params"], {
