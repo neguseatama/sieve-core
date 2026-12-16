@@ -41,6 +41,11 @@ that applies, without duplicates, in this order:
 - `facts_changed` — the re-run facts differ from the recorded ones (a
   rebuild that cannot complete counts here too).
 
+A document that version 1.3.0 or 1.4.0 wrote from non-default options
+verifies as `changed` with `engine_version_changed` and `facts_changed`:
+those versions recorded the default thresholds in `params` instead of
+the values they used.
+
 A record that cannot serve as a result document (not the document
 shape, or `params` the engine would reject) exits 2 with `bad_record`;
 an unreadable file exits 2 with `sieve-core: cannot read …`.
@@ -83,7 +88,8 @@ report:
   ],
   "facts": {"changed": 2, "only_a": 0, "only_b": 0, "same": 0},
   "input_same": true,
-  "params": {"sync_window": {"a": null, "b": 10}}
+  "params": {"sigmoid_k0": {"a": 1.5, "b": 2.0},
+             "sync_window": {"a": null, "b": 10}}
 }
 ```
 
@@ -193,6 +199,8 @@ sieve-core verify INPUT.jsonl RESULT.json
 - `input_changed` — 入力の指紋が、記録が持つ `input_sha256` と違う。
 - `engine_version_changed` — 記録の `engine.version` が、読んでいる今の版と違う。
 - `facts_changed` — 実行し直した事実が、記録された事実と違う（組み立てが完了しない場合もここに数える）。
+
+1.3.0 または 1.4.0 が既定以外のオプションで書いた結果文書は、`changed` に `engine_version_changed` と `facts_changed` を添えて報告されます: それらの版は、使った値ではなく既定のしきい値を `params` に記録していたためです。
 
 結果文書として使えない記録（文書の形でない、エンジンが受け付けない `params`）は `bad_record` とともに終了コード 2、読めないファイルは `sieve-core: cannot read …` で終了コード 2 です。
 

@@ -5,6 +5,37 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.1] - 2026-12-16
+
+### Fixed
+- **`run` records the settings it actually used in `params`**: the five
+  thresholds used to be echoed from the defaults no matter what the
+  command line or the engine arguments carried (`relation_mode` and
+  `sync_window` already recorded their actual values), so `verify`
+  reported `changed` with `facts_changed` for a document made with
+  non-default options; such documents now verify as `reproduced`, and
+  `diff` reports the threshold that moved.
+
+### Changed
+- **Documents that 1.3.0 or 1.4.0 wrote from non-default options verify
+  as `changed`**: those versions recorded the default thresholds in
+  `params` instead of the values used, so the rebuild reports
+  `engine_version_changed` and `facts_changed`;
+  `docs/verify-diff-explain.md` describes the reading.
+- **The word surface is unchanged**: `verify` and `diff` keep the cause
+  words `input_changed`, `engine_version_changed`, `facts_changed` and
+  the record error words `record_mismatch`, `fact_not_found`,
+  `bad_record`; `run` keeps the issue words `bad_json`, `not_object`,
+  `missing_field`, `bad_type`, `unknown_field`, `bad_timestamp`,
+  `duplicate_id`, `unknown_reference` and the usage word
+  `output_exists`; the `synchrony` keys `timestamped`, `first`, `last`,
+  `span`, `window`, `window_start`, `window_count`, `window_roles` and
+  the `stats` keys `timestamped_items` and `sync_window` keep their
+  meaning and order.
+- **Version bumped to 1.4.1**; the module docstring's version label
+  follows the READMEs. The default-run document keeps its 1.4.0 bytes
+  except for the engine version label, which now reads `1.4.1`.
+
 ## [1.4.0] - 2026-12-15
 
 ### Added
