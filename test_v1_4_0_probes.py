@@ -108,10 +108,11 @@ _EXPECTED_DIFF_AB = {
     ],
     "facts": {"changed": 2, "only_a": 0, "only_b": 0, "same": 0},
     "input_same": True,
-    # The measured A and B documents: the result document records the
-    # thresholds from DEFAULTS (the 1.3.0 pin holds), so the params block
-    # of B still says sigmoid_k0 1.5 and only sync_window differs.
-    "params": {"sync_window": {"a": None, "b": 10}},
+    # The measured A and B documents: A carries the default thresholds
+    # and B the values its run was given, so the params block names both
+    # settings that moved — the inflection point and the window.
+    "params": {"sigmoid_k0": {"a": 1.5, "b": 2.0},
+               "sync_window": {"a": None, "b": 10}},
 }
 
 _EXPECTED_EXPLAIN_FACT1 = {
