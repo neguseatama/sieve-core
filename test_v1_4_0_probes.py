@@ -22,7 +22,7 @@ the bundled seven-item sample: FACT-001 with k=3 scores 0.989 (0.9526
 with k0=2.0) and FACT-002 with k=2 scores 0.8176 (0.5 with k0=2.0);
 the input fingerprint is 312e85c8...d5ee3d. `run` itself keeps the
 1.3.0 document except for the engine version label, which the release
-bump moves to 1.4.0.
+bump moves to 1.4.1.
 
 The probes reach every name through the module object, so at red time
 each probe fails on its own instead of the whole file erroring at import.
@@ -108,10 +108,11 @@ _EXPECTED_DIFF_AB = {
     ],
     "facts": {"changed": 2, "only_a": 0, "only_b": 0, "same": 0},
     "input_same": True,
-    # The measured A and B documents: the result document records the
-    # thresholds from DEFAULTS (the 1.3.0 pin holds), so the params block
-    # of B still says sigmoid_k0 1.5 and only sync_window differs.
-    "params": {"sync_window": {"a": None, "b": 10}},
+    # The measured A and B documents: A carries the default thresholds
+    # and B the values its run was given, so the params block names both
+    # settings that moved — the inflection point and the window.
+    "params": {"sigmoid_k0": {"a": 1.5, "b": 2.0},
+               "sync_window": {"a": None, "b": 10}},
 }
 
 _EXPECTED_EXPLAIN_FACT1 = {
@@ -730,7 +731,7 @@ class TestCo4T09RunUnchanged(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             document = _read_json(out)
             self.assertEqual(document["engine"],
-                             {"name": "sieve-core", "version": "1.4.0"})
+                             {"name": "sieve-core", "version": "1.4.1"})
             document["engine"]["version"] = "1.3.0"
             self.assertEqual(
                 json.dumps(document, ensure_ascii=False, sort_keys=True,
